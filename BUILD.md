@@ -1,10 +1,10 @@
-# Real Zero G Movement - 1.1.17 development notes
+# Real Zero G Movement 1.1.28 development notes
 
 Target Steam Starfield 1.16.244.0 x64. The core is independent of the optional Creation Kit item. Keep the executable and Address Library checks in sync if porting to a later build.
 
 ## Source dependencies
 
-Fetch the revisions below from upstream or extract the matching archives from the dependencies folder of the full source release. License and exception notices are in [licenses](licenses/).
+Fetch the revisions below from their upstream repositories. License and exception notices are in [licenses](licenses/).
 
 | Project | Revision | Build location |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Use an x64 MSVC developer command prompt with C++23 preview support and the x64 
 build.cmd
 ```
 
-This builds the DLL in Data\SFSE\Plugins, regenerates checksums.json, compiles four offline suites and runs them. The C++ tests can also run independently using `build.cmd test`. The build never deploys the mod.
+This builds the DLL in Data\SFSE\Plugins, regenerates checksums.json and runs offline suites for flight, callbacks, console commands, INI handling and saved poses. Run `build.cmd test` to run the C++ tests independently. The build never deploys the mod.
 
 ## Verify
 
@@ -41,20 +41,110 @@ python tests\verify_runtime.py
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\control.ps1 -Mode Validate
 ```
 
-For a manual 1.1.2, 1.1.2.2, 1.1.3, 1.1.4, 1.1.5, 1.1.6, 1.1.7, 1.1.8, 1.1.9, 1.1.10, 1.1.11, 1.1.12, 1.1.13, 1.1.14, 1.1.15 or 1.1.16 installation, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\upgrade.ps1 -Mode Validate` to check the existing DLL without writing to the game directory. With the game and loader closed, use `-Mode Install` to upgrade. The script backs up the installed DLL. It replaces a known stock INI with the single-key INI and saves the old file as `RealZeroGMovement.previous.ini.bak`. It leaves custom or missing INIs alone. Keep this build folder, its manifest, the upgrade receipt and the DLL backup together. Run the same script with `-Mode Rollback` from that folder to restore the prior DLL and any stock INI changed by the upgrade. The backup is `RealZeroGMovement.previous.bak` and the receipt is `RealZeroGMovement.upgrade.json`. Use a separate directory for any subsequent builds.
+For a manual 1.1.2, 1.1.2.2, 1.1.3, 1.1.4, 1.1.5, 1.1.6, 1.1.7, 1.1.8, 1.1.9, 1.1.10, 1.1.11, 1.1.12, 1.1.13, 1.1.14, 1.1.15, 1.1.16, 1.1.17, 1.1.18, 1.1.19, 1.1.20, 1.1.21, 1.1.22, 1.1.23, 1.1.24, 1.1.25, 1.1.26 or 1.1.27 installation, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\upgrade.ps1 -Mode Validate` to check the existing DLL without writing to the game directory. With the game and loader closed, use `-Mode Install` to upgrade. The script backs up the installed DLL. It replaces an older known stock INI with the current two-setting INI and saves the old file as `RealZeroGMovement.previous.ini.bak`. It leaves the 1.1.18 through 1.1.27 defaults, custom settings and missing INIs alone. Keep this build folder, its manifest, the upgrade receipt and the DLL backup together. Run the same script with `-Mode Rollback` from that folder to restore the prior DLL and any stock INI changed by the upgrade. The backup is `RealZeroGMovement.previous.bak` and the receipt is `RealZeroGMovement.upgrade.json`. Use a separate directory for any subsequent builds.
 
 The optional `control.ps1` helper supports fresh installs and removal using its own receipt. The public mod archive needs neither script. Mod manager users should always update and remove the plugin through their manager.
 
 The installer and upgrade suites use temporary mock game folders under tests. The callback executable runs the plugin input, menu, world and skinning callbacks with synthetic engine objects. Only the in-game flight test can establish whether each visible mesh uses the expected root and renders correctly.
 
+## Muzzle flash placement in 1.1.28
+
+The two callers at 0x1B370E8 and 0x1B37429 use the same native solver (104906). The first caller updates the flash root and its light. The second builds the 64-byte particle transform. After the game solves each, compare the actor, handle at +0x88 and retained socket at +0x68 to the current player and perspective. Rotate the result with the same motion as the sight socket. A valid projectile basis selected by the +0x99 flag already includes the launch adjustment. Keep those axes. A mapped cross-cell result skips the projectile branch and needs its own mapped rotation.
+
+Some particles attach to a dedicated BSValueNode at +0x60. Verify the class, shared parent and copied local pose. During the 0x1B36AB7 refresh call, give this node the corrected local pose until the native tree update finishes, then restore it if still owned and unchanged. A primed particle can also sample its world pose before that update. Always compute from the game-selected socket. Leave the socket, bones, trajectory, hit and global particle routines alone. The attached particle path can fall back independently if it conflicts with another plugin.
+
+The callback fixture exercises independent spawn and refresh solves, pitched rolls in three views, changing sockets, moving eyes, attached particle placement and restoration, cross-cell conversion and native fallbacks. These checks cannot establish final on-screen alignment for every weapon or third-party effect.
+
+## Projectile visuals in 1.1.27
+
+Only the active player's tracer model and its particle draws change. Skip the projectile-owned origin branch (+0x1F8 bit 29) because the launch has already been rotated. The Spacewalk display point call at 0x1B07783 remains independent. The first-person call at 0x1B077CA uses the original lens on the original arguments. When it reports a field of view conversion, use the same lens on a private rotated sample. Apply only the difference between those results to the matching display. A conflicting lens hook drops the first-person feature independently.
+
+The raw-socket contact direction has a distance at +0x20C. The physical travel length at +0x224 can differ. Preserve the original contact point for discrete hits. When the contact range is unavailable use the previous travel estimate. Continuous projectiles (base +0x178 bit 12) and misses supply an existing firing vector, so move the visual start without bending that vector. The active arm or body, frame generation, shooter, projectile, form and model identify each animation. Four recent entries per bucket keep overlapping trail updates separate.
+
+The animation computes its own axis and range. Recover progress from the current sample on that segment and place it on the corrected display line before the game publishes its world transform at 0x1B085C8. The later scale reader at 0x1B085D8 remains native. Leave simulation points, interpolation data, scale, firing mechanics and the visible laser routine intact.
+
+The tests cover the two assembly bridges, varying lens projection, 25 independent sockets, repeated shots, conflicting plugins, missing contacts, unequal model and animation axes, and simultaneous form IDs sharing low bits. Live in-game verification is still required.
+
+## Native gun handling during rotation in 1.1.26
+
+The player-only weapon sight call at 0x1A81AF5 passes raw socket XYZ to the native solver (ID 107244) before 0x1A81B02 writes the socket pose and 0x1A81B10 updates lasers. Pass the transformed position to the solver and return the resulting direction in the original rig's coordinates. The normal visual and firing transforms then map the answer back once. Preserve the game's target and its fallback when the target is behind the gun. Skip this adapter if either set of launch hooks fails validation.
+
+The final barrel update at 0xAA5E2C can overwrite both launch values after the initial weapon setup. ID 81753 supplies the raw weapon forward vector to ID 81924, which applies its per-barrel pattern. The bridges at 0x129A71F and 0x129A766 pass the current request in RDI and retained child in RBX to the callbacks. They transform that completed direction and the matching XYZ before the original angle reader and Location constructor (ID 36277). The angle comes first here. Require the same request, child, full index, generation and point. Each pair uses one pose, keeps no live reference, and forwards each call once. No scatter or spawning function is replaced.
+
+The two launch pairs validate separately. The log identifies a skipped pair and the dependent sight correction. The trail check retains the projectile flag branch and CALL opcode at 0x1B07783, allowing the existing Spacewalk V66 display-point destination. It verifies all three RZGM trail call sites separately. No Spacewalk code or files are required for gameplay.
+
+The callback tests simulate normal, rear and off-center targets at multiple distances and compare the resulting laser against both actual bridge pairs. The tests include first person, iron sights, third person, vertical aim, rolls crossing 360 degrees, inverted views, third-person floor clearance and 25 distinct barrel samples per pose. A second sweep pans and pitches the view while rolling through each degree in both directions. The tests use engine doubles. Confirm actual MagPulse impact groups in game with a full spin in both directions.
+
+### Initial muzzle and activation
+
+Fresh zero G starts with weapon rotation off. Free rotation enables it. Switching back to strafe at a tilt preserves the rotated horizon. A restored lock uses the saved view with its normal look pitch removed to recover the local vertical. This requires no save or INI changes.
+
+The native weapon request at ID 105062 reads the retained muzzle socket at +0xB0 and +0x90. The position call at 0x1B52B29 passes a private XYZ copy to the original Location constructor (ID 36206) with the same cell and result destination. The direct-fire call at 0x1B52F22 converts the original forward vector using ID 107238. The two wrappers add the request in R9. Both must validate and install before either may apply a rotation. On conflict the original inputs pass through and startup logs the unavailable feature.
+
+The rotation uses the animated eye in first person and the body pivot and lift in third person. The launch point stays in the gameplay scene. Native crosshair and alternate-origin calls at 0x1B53009 and 0x1B52D73 already use the composed camera and remain unhooked. Neither the shot nor the sight samples a separate focus depth. Downstream scatter at 0xAA5BDF, grenade handling and the engine's own projectile processing remain separate.
+
+The visual sight callback rotates each socket independently without traversing a sibling array or centering a group. The shot tests cover off-axis muzzle directions, separate barrel positions, both assembly bridges, inactive flight, locked angles, iron sights, vertical views, inversion, camera changes, EVA staging and native fallbacks. Sight tests include a full MagPulse roll and patterns from 1 to 72 emitters, including divergent rays. Confirm visible effects and actual impacts in the game with the desired load order.
+
+## Sharing game callbacks in 1.1.22
+
+When a supported virtual slot already points into another loaded SFSE plugin, keep its module resident. Validate both the callback and the plugin entry point as executable image code. Install only if the observed slot is unchanged. For player input only, a single unconditional jump in a private trampoline page can resolve to the retained image function. Check the jump again before claiming the slot. Loading order still matters. No later callback is forcibly replaced.
+
+The shared NiNode callback passes the live arguments to its predecessor and preserves the result. Same-node reentry can reach the native routine once. Nested child nodes have independent calls. Separate native paths for BSFadeNode, dialogue and particles never invoke the NiNode predecessor. A shared NiNode handler or a missing primary bounds correction disables the V1 report. Its public header and contract are unchanged.
+
+Dedicated bounds code is optional. Shared layout, skin, rigid submission and traversal checks still gate startup. Each mesh class keeps a foreign bounds handler untouched. If a plugin owns BSParticle world composition, the independent manager update can still run after class and code checks. Animated X, Y and Z channels each retain their own reader and native fallback.
+
+The offline suites simulate direct predecessors, input stubs, nested calls, unknown handlers, changed slots during installation and partial fallback. In game, check roll and perspective changes near walls with your other mods enabled, then test pack jets, gear visibility, NPCs and docking. A successful callback check cannot establish how a third-party plugin behaves at runtime.
+
+## Startup reports in 1.1.21
+
+Optional checks and unsuccessful hook installations report the missing feature. A failed parent check describes the dependent features in one line. Independent checks still run. The supported external dialogue handoff and a compatible predecessor in the player input chain remain silent. No compatibility setting is required.
+
+The log owns the UTF-8 DLL basename when a known callback, direct branch or supported single jump through a trampoline resolves to another executable image. A group of checks can report the first identifiable destination. This is a snapshot at startup. With an unknown target, the feature offset is a reference for that code path and may differ from the changed instruction. Only the first message for each source and reason is retained per game session.
+
+The build runs the DLL resolution and startup fallback suites with the other offline tests. The fallback fixture compiles the optional installation block from src/plugin.cpp with simulated game addresses. It checks which writes were attempted, which messages were logged and which features stayed quiet. In-game testing is still needed for each load order.
+
+## Compatibility changes in 1.1.20
+
+Starfield Engine Fixes 20.4 and 20.7 for 1.16.244 contain a CameraActorCollision installer for the same call at 0x1E99123 that 1.1.19 checked and wrapped. Their archived settings enable this fix. When that call changed first, the old combined display check aborted all movement. This is static evidence from the two archives. It does not identify the exact builds or settings used by players reporting failures.
+
+The four camera sweeps now have an independent preflight. Publish the resolver only if all four succeed. A partial set forwards native calls. The supplemental check uses the comparison at 0x1E99111, after smoothing and before the contact dispatch. The bridge saves live registers, passes R14, and repeats the original comparison for SETNE. The contact call, its destination and its arguments are left alone. A separate conflict at the comparison only drops the supplemental check. If the sweeps cannot be installed, skip the dependent zoom and height adjustments as well.
+
+The input slot can retain a direct predecessor in a loaded SFSE DLL with executable image code. Forward the original arguments before remapping player input. Nested dispatch through the same slot cannot reapply a toggle. An unrecognized target blocks startup. In 1.1.20 the scene and palette callbacks required their native destinations. Dynamic and legacy bounds, particle effects, beam records and trails are checked independently. A trail group becomes active only after all three calls succeed. No private beam or skin sample is handed to an unknown predecessor.
+
+When an external dialogue camera is selected by DLL name, SFSE plugin name, or `ExternalDialogueCamera=1`, leave the conversation lens call alone. If another mod owns the call, keep its framing. CCC settings polling applies only to the standard installed lens path. The V1 geometry export, save format and optional switch item are unchanged.
+
+### Verification in game
+
+1. With Starfield Engine Fixes enabled, enter an ordinary zero-G room, switch modes with F8 and `RZGToggle`, then roll near a wall and floor in third person. Check that the camera stays clear while another actor crosses the view.
+2. Enable Toggle Dialogue Camera. Start a conversation at a bank, change perspectives twice, exit in the other perspective and verify that flight resumes at the original angle. Repeat with both mods enabled.
+3. Aim a standard laser and a Magshear at a wall. Check the emitter positions at 0, 90 and 180 degrees in both perspectives and while aiming. Verify that impacts remain under native control and a nearby NPC's sight is unchanged.
+4. Check the error file timestamp and any skipped features. Test a locked-angle save and a gravity exit. With Spacewalk installed, also check the V1 route and docking extension in EVA.
+
+## Geometry compatibility in 1.1.19
+
+See [Integration.md](Integration.md) for the reusable header and the Spacewalk integration steps. The read-only `RZG_QueryGeometryHooksV1` export identifies the installed `NiNode + 0x278` world and `BSGeometry + 0x270` bounds hooks, their native targets and their forwarding contract. A consumer should validate both live slots against this information and the supported Starfield runtime. Never assume a specific DLL build or internal callback offset.
+
+Once installed, these hooks remain queryable in free rotation and normal strafing. Non-player objects retain native world and bounds processing. Spacewalk V64 needs a separate change to consume this API. Docking tube collision is outside this update.
+
+## Console switching, error handling and roll drift in 1.1.18
+
+The native parser looks through the live script and console tables. On 1.16.244 the console has 0x249 records and the script table has 0x3CA. Check both names in both tables. Use only the unclaimed console opcode 0x1B5 with the verified unused name, compiler and eight-argument ABI. Keep the original opcode, compiler and flags. A collision disables the console command alone.
+
+The handler queues one toggle for the player, cell, native handle and reset generation. Consume it alongside the radio and key on the first stable gameplay tick after the console closes. The SFSE task prints the result and expires a blocked request. Do not carry pending switches through a load or through gravity. A missing or malformed key falls back to F8. An intentional zero disables only keyboard activation.
+
+Only failures go to RealZeroGMovement-errors.log. Input and equip callbacks queue fixed messages. The SFSE task writes distinct errors and startup failures are flushed immediately. No flight sampler or regular CommonLibSF log is active.
+
+Free rotation integrates a quadratic decay after roll input falls. The maximum extra angle after release equals the current angular speed times one third of the drift duration. Taps shorten the duration. Drive the pack outlets with commanded input only. Clear the decay when suspended, restoring a pose, changing mode or leaving zero G.
+
+For live verification, try RZGToggle twice with the hotkey disabled and the radio absent. Repeat while banked, then try outside zero G. Check the console response after closing and reopening it. Verify that the jets stop at release and the view coasts slightly in both directions. Repeat with RollDriftMilliseconds=0. Confirm a menu or load cannot restart an old roll.
+
 ## Normal movement on entry in 1.1.17
 
 A new flight starts in normal mode. The initial look elevation sets the bounded pitch so the room stays level during a turn and vertical thrust follows the room. The first key or item activation enables free roll. Locking again uses the current screen up as the new local vertical. If zero G resumes during the return to gravity, normal movement starts at the visible angle.
 
-A verified save restore initializes the session before fresh entry runs. Keep the decoded mode and pitch, including free rotation in older records. Test both saved modes and a fresh start with no companion file. Repeat in first person, while aiming and in third person.
+A verified save restore initializes the session before fresh entry runs. Keep the decoded mode and pitch, including free rotation in older records. Test both saved modes and a fresh start with no companion file. Repeat in first person, while aiming and in third person. The radio plugin and archive are byte-identical to 1.1.16.
 
-## Optional switch build
-
+## Optional switch in 1.1.16
 
 The SFSE build above supplies both keyboard and item support. To build the separate item archive use the Starfield Creation Kit tools and Python 3.9 or newer. Pass the absolute path to the CK Papyrus import directory containing Actor.psc and Starfield_Papyrus_Flags.flg. Use -Game to specify a different Starfield installation and -Python to select the Python executable.
 
@@ -153,21 +243,21 @@ The regression test in tests/first_roll_checks.hpp compares the final camera XYZ
 | Model roots | Read the third-person node through loadedData under its read lock. The first-person pointer is at +0xDE8 on this build. The helper uses pointer values only as identifiers. |
 | Scene update | NiNode ID 497979 and BSFadeNode ID 472039, slot 0x4F, native RVA 0x2BD5000. After native composition, sample the arm root and adjust the camera and eligible pack FX outlets. Keep the player animation bones and pack mount unchanged. |
 | Camera collision | At the four calls to 0x1E8DC20 in 0x1E98380, transform the native start, end and optional intermediate point to the rolled scene pose. Undo the transform only for adjusted results. The game still owns its shoulder, zoom, hit reference and smoothing logic. Installation at PostDataLoad leaves the inner EVA physics adapters intact. |
-| Final lens | Just before 0x1E99123 hands the result to 0x1E8DFA0, sweep from the player interior to the planned lens at state +0x190 with the same radius. Restore camera +0x2B4 immediately. Store only a same-frame numeric stop. Reject stale results, inactive cameras, mismatched handles, outlying endpoints and abrupt zoom transitions. |
+| Final lens | At the state comparison 0x1E99111, sweep from the player interior to the planned lens at state +0x190 with the same radius. Restore camera +0x2B4 immediately. Store only a same-frame numeric stop. Reject stale results, inactive cameras, mismatched handles, outlying endpoints and abrupt zoom transitions. |
 | Visibility | On geometry tables 498008, 498139 and 498258 wrap slot 0x4E. Native 0x2BD87C0 sees the displayed world when calculating each eligible sphere or rigid box. Keep its bounds and restore the world. Exclude other owners, persistent caches, collision shapes and first person. |
 | Skin center | Recompute the midpoint of the corrected bone extents. Check the original center against the source bones and owner before replacing the three scratch floats. The GPU palette subtracts the offset and the caller adds it back to the instance origin. |
 | Third-person model | BSGeometry call at RVA 0x2BDCC30 to 0x2BDF230. Verify dispatch and callee bytes before registration. Match packet geometry +0x1B0 to the skin, input table at skin +0x20 and live owner at skin +0x38 to the active player root. Independently owned third-person skins require a recognized socket under that root. First-person owners must belong to the player arm tree. |
 | Thrust | Read actor yaw or the guarded third-person heading at state +0x230 when the movement predicate selects it. Project the visible world direction into that horizontal frame and pass world Z directly. With a tilted native camera and an exactly level forward request, a small nonzero Z prevents automatic pitch. |
 | Arms | Pair the native arm and camera transforms. Preserve the measured orientation relative to the arms. The standard first-person rig has a zero origin and already includes pitch. Always rotate it around the configured bind eye in its own coordinates, including near the cell origin. For a translated arm rig, carry the measured position across frames when it is within 0.8 scaled metres of the bind eye. Drop pairs across coordinate spaces, aiming transitions, rig changes and session boundaries. Apply corrections to skin palettes and rigid visuals only. |
 | Rigid gear | The 0x2BDD055 tail jump submits to 0x2BDC390. Check live parentage, exclude skinned or collision-owned shapes and bracket native synchronous rendering with a temporary world correction. Restore the exact original bytes on return. |
-| Laser effect | World-space samples rotate around the original animated scene eye. Local samples use the arm pivot. The native projection at 0x1E93980 uses the world lens. A source outside that camera's range can only receive local corrections if it is near the current arm rig. Guard the 0x102BD43 call to 0xFBDD00. Require the player flag in the 0x40-byte native record, a LaserNode or its immediate child and the active player rig. Give the visual routine a private transform, then propagate only its effect, intensity and contact outputs. |
+| Laser effect | World-space samples rotate around the original animated scene eye. Local samples use the arm pivot. The native projection at 0x1E93980 uses the world lens. A source outside that camera's range can only receive local corrections if it is near the current arm rig. Guard the 0x102BD43 call to 0xFBDD00. Require the player flag in the 0x40-byte native record, the active player rig and a LaserNode, ProjectileNode or sight under a weapon mount. Test individual Magshear grid nodes, nested sockets and marker-only records. Give the visual routine a private transform, then propagate only its effect, intensity and contact outputs. |
 | Pack jets | Player animation samplers use slot 2 of Address Library IDs 452371 (X), 452365 (Y) and 452367 (Z). Verify 452463 slot 13, registration, axis names, reads and owner at +0x18. Call the original sampler first. Change only the cached float at +0x0C for the live third-person player with the corresponding outlet. A roll uses X alone. A strafe above the stock threshold uses local XYZ. |
 | Zero-G outlets | The five FXNoGravBoost outlets are named Right, Left, Top, Bottom and Middle. The stock rigs have dedicated NiNode leaves under BoostPackFX. The particle constructor at 0x264EC70 snapshots the source world. Apply the player display motion to the freshly composed outlet world before attachment. Exclude mirror and collision nodes. |
 | Exhaust | BSParticle ID 478216, slot 0x4F. Accept only current third-person player ancestry. Reconstruct from native pack world and outlet, intermediate and particle local offsets to avoid a second application of the bank. A live parent takes precedence over the retained source at +0x1B0. Ordinary boosters keep the earlier path. |
 | Active particles | Check the pool and manager update, then wrap the call at 0x2628B54 to 0x264F3E0. Forward native velocity sampling before refreshing the current pose. Accept only exact BSParticle objects with retained player outlets. A conflicting live parent cancels the update. Do not retain pointers. The five downstream simulation paths stay native. If the call is unavailable, keep the scene paths active. |
 | Bone transforms | Use up to 512 thread-local copies per submission. Apply one rigid rotation around the scaled torso pivot (the head during dialogue) to each non-null bone. Forward the original packet and let the native function build the matrices. Invalid poses, reentry, stale frames and oversized lists use the native table. |
 | Floor clearance | Project C_Head relative to the torso pivot through the same rotation as the skin. Keep 0.34 m of scaled head clearance with a 0.50 m lift limit. Share the translation across camera, player and effects in the correct space. The fallback uses the human bind pose. |
-| Trail | Verify the visual class and three native calls at 0x1B07C55, 0x1B081D6 and 0x1B085D8. Require the active third-person player handle, a nearby display origin and a compatible root. Correct the start and particle transform and taper the animated offset toward the original endpoint. Rebuild the correction after verified repeat draws. For projected animations, apply the game's translation (ID 57651) only to the start used for comparison. Retain scale and leave the native reference and interpolation record unchanged. |
+| Trail | Verify the display class and calls at 0x1B07C55, 0x1B081D6 and 0x1B085C8. Check the independent first-person lens at 0x1B077CA. Verify ownership, nearby starts, staged coordinates, separate contacts and publication order as described above. |
 | Throw view | Check the player-only type-10 branch in ID 105062. At 0x1B52A6E the bridge passes RDI as the current request, calls ID 102961 once and uses the pilot heading and elevation for a live player view. Preserve native heading at vertical poles. Pass through during free-look, menus, transitions and foreign or stale sessions. Leave the native origin and subsequent motion unchanged. |
 | Save events | The verified 1.16.244.0 paths use status 0 at begin and 1 on success for saves and loads. Failure paths include 4. Capture the view before pausing, sample XYZ at save begin, select the exact name at manager +0x70 on save success and after the name commit on load. Retry an unpublished file for up to 30 seconds. |
 | Load completion | The success event runs before the name is copied. Both normal name paths converge before the call at 0x1841DC6 to 0x1836060. Forward cleanup exactly once. On return, mark only the current successful load with its matching manager +0xBE0. This worker never reads the player or files. If the signatures differ, retain the first-playable restore. |
@@ -176,7 +266,7 @@ The regression test in tests/first_roll_checks.hpp compares the final camera XYZ
 | Placement | Reapply orientation before the first flight step. Queue at most one SFSE task to use the player position setter at slot 0x137. Recheck the live cell, controller, generation, eligibility and drift. Reject incompatible locations, stale tasks and unknown layouts. |
 | Ownership | No retained references, input injection, velocity writes, changes to the native save format, or patches to EVA entry points. Standalone flight and ordinary saves work without a spacewalk DLL. |
 
-The runtime verifier reads the stock FXBoosterPack graph from the installed animation archive to check all five outlets and the side jet neutral band. The zero-G locomotion graph shares the X animation input, so check body lean, both side outlets, quick reversals and roll plus forward thrust in the game. A conflicting X hook leaves native jet animation in control. A conflicting Y or Z hook allows X correction alone.
+The runtime verifier reads the stock FXBoosterPack graph from the installed animation archive to check all five outlets and the side jet neutral band. The zero-G locomotion graph shares the X animation input, so check body lean, both side outlets, quick reversals and roll plus forward thrust in the game. An unsupported X handler leaves the animation with the existing readers. An unsupported Y or Z handler at preflight allows the X correction alone.
 
 The offline suites cover near-camera pitch samples, projected camera depth under roll, manual zoom changes, a floor between the shortened and restored camera positions, byte-for-byte cinematic shots, settings changes, user overrides, dialogue overlays, distance boundaries, movement after focus, speaker cuts, player model and controller replacement, staged EVA conversations, long pauses, nested overlays, hidden Photo Mode UI, direct camera transitions, late body loading, staged EVA photo subjects, delayed save selection, stale loader callbacks, a 1.86 s control lock, first visible shoulder framing, both arm pitch modes with arms submitted before the camera, crosshair-relative thrust, loops, shoulder framing under bank, pitch, zoom and EVA staging, laser inputs and outputs, all five outlets, pooled effects through skipped scene frames and a full roll, initialized and unattached particles, matching NPC names, inverted head clearance, rotated two-stage camera sweeps, floor and wall contact, smoothed endpoints, skinned and rigid bounds, trail endpoints, stale frames, load transitions, save identity, delayed writes, single placement, installation and rollback. Only in-game observation can confirm the final rendered result.
 

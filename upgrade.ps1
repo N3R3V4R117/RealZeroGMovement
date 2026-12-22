@@ -24,6 +24,17 @@ $versions = @{
     'B8E1BD270845BA425A1EC9EF12FF2807B9D271B72ED8A3DD06CE9393687FFEE1' = '1.1.14'
     '9C3D9E3D0E0C0C291CCA08298120F60EAA6E160E5DF12333CC77B6142B9914BA' = '1.1.15'
     '3410691AF5EBF7599A85C8E14968D7C5F4CEEC56ED194D3DE8975319B4D74AC7' = '1.1.16'
+    '2466531B445D7B819AF04F3BD0C9C6696017AEFC0770D7886B0D7F783A7D5A26' = '1.1.17'
+    '0A92F00AA2386B09D8E63A799EFDC63013A2D186EEDA9093A85349656C7AFBD3' = '1.1.18'
+    '5D04053213B7D7BF9F1A3AAC6E70829B911D299CF1E139DCCE8188707B8D494B' = '1.1.19'
+    '775068B6CBF0778080BA1AA5C185AE20E48309FF3490D470B42EE420D23671B6' = '1.1.20'
+    '56D3FA399AB39856B7827F67451F74C966AF3E4699B34FA16593D0E057D4C5F2' = '1.1.21'
+    '01FF26448533EA6953C86FB08579ACA3E8A4258C0A390861F8A02312413E5A4C' = '1.1.22'
+    '81ECD18C123DF8F4EA78169EC1D192519DA001BFE3F6687CF0E66B41CE9879DF' = '1.1.23'
+    '5CD6BC37121D2F1428A368AD483772D87A2CDF3F11908D44AA4E531504AE17C9' = '1.1.24'
+    'A496BF8073212FF5A53B8822D023D87A00FF85138FBF47B5ED915A2FECCC5F9A' = '1.1.25'
+    'E2234A8827888AFF6423B5CCC64E5A7680F61E1C2A82AE4000D22B5487265F85' = '1.1.26'
+    'A93432DA7B8B32C13B1A8A77959484A6508C4E59EA2BD15D1C546B02BE2841C6' = '1.1.27'
 }
 # Only byte-exact, previously shipped defaults qualify for migration.
 $stockInis = @(
@@ -32,8 +43,9 @@ $stockInis = @(
     'DF05FE7721092BC77AA053B265C52E306E60C2761A9B7183C4871FC0C46A3EAE'
     'D2314FE6CDA8BACB4142B0936AD27D65706F1029FD114A935EAEB4BC6BBBD983'
     'A29C92022ABFAC5BBA8E1A7E7C7FD10425518F27794F79B98093F874448EBDD7'
+    '3453656BA7DD96162EB4AEE3E942E6FDB77101366FA098D7216E88FDB5C99805'
 )
-$hotkeyIni = '3453656BA7DD96162EB4AEE3E942E6FDB77101366FA098D7216E88FDB5C99805'
+$hotkeyIni = '6335FE961F333D7F85331FD88A29FA0ABD6C182CF261C94B5E07919147EC7A18'
 $root = (Get-Item -LiteralPath $GamePath).FullName
 if ($root -ne [IO.Path]::GetPathRoot($root)) { $root = $root.TrimEnd('\') }
 $relative = 'Data\SFSE\Plugins\RealZeroGMovement.dll'
@@ -84,7 +96,7 @@ foreach ($ext in 'dll', 'ini') {
 }
 $releaseHash = $checks.dll
 if ($checks.ini -ne $hotkeyIni -or $versions.ContainsKey($releaseHash) -or ($Mode -ne 'Rollback' -and (Get-PluginHash $package) -ne $releaseHash)) {
-    throw 'Expected a verified 1.1.17 package.'
+    throw 'Expected a verified 1.1.28 package.'
 }
 $current = Get-PluginHash $live
 if ($current -ne $releaseHash -and -not $versions.ContainsKey($current)) {
@@ -102,14 +114,14 @@ if (Test-Path -LiteralPath $backup) {
     throw 'Missing previous DLL backup. Run Rollback from the original upgrade folder.'
 }
 if ($Mode -eq 'Validate') {
-    if ($current -eq $releaseHash) { Write-Output 'Verified installed 1.1.17.' }
+    if ($current -eq $releaseHash) { Write-Output 'Verified installed 1.1.28.' }
     else { Write-Output "Verified installed $($versions[$current])." }
     return
 }
 
 $currentIni = if ([IO.File]::Exists($liveIni)) { Get-PluginHash $liveIni } else { '' }
 if ($Mode -eq 'Install') {
-    if ($current -eq $releaseHash) { Write-Output '1.1.17 is already installed.'; return }
+    if ($current -eq $releaseHash) { Write-Output '1.1.28 is already installed.'; return }
     if (-not [IO.File]::Exists($backup)) { [IO.File]::Copy($live, $backup, $false) }
     if ((Get-PluginHash $backup) -ne $previousHash) { throw 'Previous DLL backup failed verification.' }
     if (-not (Test-Path -LiteralPath $receipt)) {
@@ -191,7 +203,7 @@ try {
 foreach ($file in $applied) { [IO.File]::Delete($file.old) }
 if ($Mode -eq 'Install') {
     if ($applied.Count -eq 1) {
-        Write-Output "Kept existing settings. To choose a key, add or edit ToggleModeVK=119 under [Flight] in $liveIni. 119 is F8."
+        Write-Output "Kept existing settings. Under [Flight] in $liveIni, ToggleModeVK=119 selects F8 and RollDriftMilliseconds=180 gives the default roll drift. Set RollDriftMilliseconds=0 to disable it."
     }
-    Write-Output 'Installed 1.1.17. Launch through SFSE. Keep this folder for rollback.'
+    Write-Output 'Installed 1.1.28. Launch through SFSE. Keep this folder for rollback.'
 } else { Write-Output "Restored $($versions[$previousHash])." }

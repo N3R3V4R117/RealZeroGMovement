@@ -1,4 +1,4 @@
-# Track the reviewed plugin, add-on sources and artwork. Exclude the build tree, installs and backups.
+# Track source, build instructions and configuration. Exclude the build tree, installs and backups.
 /*
 !/.gitignore
 !/.gitattributes
@@ -36,8 +36,9 @@
 !/switch/RZG_SwitchQuest.psc
 !/switch/build_records.py
 !/switch/build_switch.ps1
-!/docs/
-/docs/*
-!/docs/banner.png
-!/docs/poster.png
-!/docs/switch.jpg
+!/Integration.md
+!/include/
+/include/*
+!/include/RealZeroGMovement/
+/include/RealZeroGMovement/*
+!/include/RealZeroGMovement/GeometryHooksV1.h

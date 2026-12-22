@@ -21,6 +21,20 @@ set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
 powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $p='Data\SFSE\Plugins\RealZeroGMovement'; [ordered]@{dll=(Get-FileHash ($p+'.dll')).Hash;ini=(Get-FileHash ($p+'.ini')).Hash} | ConvertTo-Json | Set-Content -Encoding ASCII checksums.json"
 if errorlevel 1 goto fail
 :test
+cl /nologo /EHsc /W4 /WX /utf-8 /O2 /std:c++20 /Isrc /Fobuild\ /Fe:build\owner_tests.exe tests\owner_tests.cpp
+if errorlevel 1 goto fail
+build\owner_tests.exe
+if errorlevel 1 goto fail
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\fallback-tests.ps1
+if errorlevel 1 goto fail
+cl /nologo /EHsc /W4 /WX /utf-8 /O2 /std:c++17 /Isrc /Fobuild\ /Fe:build\geometry_tests.exe tests\geometry_tests.cpp
+if errorlevel 1 goto fail
+if /i "%~1"=="test" (
+    build\geometry_tests.exe
+) else (
+    build\geometry_tests.exe staged
+)
+if errorlevel 1 goto fail
 cl /nologo /EHsc /W4 /WX /O2 /std:c++20 /Isrc /Fobuild\ /Fe:build\flight_tests.exe tests\flight_tests.cpp
 if errorlevel 1 goto fail
 build\flight_tests.exe
@@ -30,6 +44,13 @@ if errorlevel 1 goto fail
 cl /nologo /EHsc /W4 /WX /O2 /std:c++20 /Isrc /Fobuild\ /Fe:build\callback_tests.exe tests\callback_tests.cpp build\pitch.obj build\pitch_probe.obj
 if errorlevel 1 goto fail
 build\callback_tests.exe
+if errorlevel 1 goto fail
+build\callback_tests.exe command
+if errorlevel 1 goto fail
+if not exist build\options-test mkdir build\options-test
+cl /nologo /W4 /WX /EHsc /O2 /std:c++20 /Isrc /Fobuild\options-test\ /Fe:build\options_checks.exe tests\options_checks.cpp src\options.cpp user32.lib
+if errorlevel 1 goto fail
+build\options_checks.exe
 if errorlevel 1 goto fail
 cl /nologo /EHsc /W4 /WX /O2 /std:c++20 /Isrc /Fobuild\ /Fe:build\save_store_tests.exe tests\save_store_tests.cpp bcrypt.lib
 if errorlevel 1 goto fail

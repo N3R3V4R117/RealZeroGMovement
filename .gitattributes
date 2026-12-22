@@ -1,4 +1,2 @@
 # Keep upstream license files and the versioned INI byte-for-byte intact.
 * -text
-*.png binary
-*.jpg binary
