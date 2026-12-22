@@ -65,6 +65,21 @@ const RE::NiAVObject* attachmentSkinBody(const RE::NiAVObject* owner, const RE::
     return body;
 }
 
+// A skin can keep the previous owner's root while a mesh is reparented.
+// Require agreement with any live scene branch for both rendering and
+// bounds. Unparented skin submissions still carry their own rig identity.
+const RE::NiAVObject* playerSkinBody(const RE::NiAVObject* shape,
+                                    const RE::NiAVObject* owner,
+                                    const RE::NiAVObject* expected) {
+    if (!shape || !owner || !expected || owner==shape) return nullptr;
+    const auto* body=owner==expected ? owner : attachmentSkinBody(owner,expected);
+    if (!body) return nullptr;
+    const auto* parent=shape->parent;
+    if (parent && (attachment::bodyAbove(parent,body)!=body ||
+                   attachment::inheritsSocket(parent,body))) return nullptr;
+    return body;
+}
+
 // 2BDD055 is the tail transfer to the renderer, immediately after the
 // geometry's own direct world composition. For rigid shapes it synchronously
 // packs the transform into the render instance. Restore the exact bytes on

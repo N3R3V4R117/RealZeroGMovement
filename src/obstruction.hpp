@@ -4,10 +4,8 @@
 // zoom, hit references and any active spacewalk transform remain engine-owned.
 namespace obstruction {
 using Sweep=bool (*)(void*,const Vec*,Vec*,float,std::uintptr_t*,const Vec*,float);
-using Finish=void (*)(void*,std::uintptr_t,std::uintptr_t*,bool);
 using StateLookup=const void* (*)(void*,const Frame&);
 Sweep original{};
-Finish originalFinish{};
 StateLookup liveState{};
 
 struct Path {
@@ -81,12 +79,12 @@ bool onSweep(void* camera,const Vec* start,Vec* end,float radius,
 // Check the smoothed endpoint from inside the capsule. A rolled shoulder
 // can start outside a wall. At this point the active EVA world is still
 // available for the native sweep, even with the alternate solver enabled.
-void checkFinal(void* camera,const Frame& f) {
+void checkFinal(void* camera,const void* requested,const Frame& f) {
     if (!(f.castRadius>0)) return;
     const auto boom=path(f);
     if (!boom) return;
     const auto* state=liveState(camera,f);
-    if (!state) return;
+    if (!state || state!=requested) return;
     const auto endpoint=loadAt<Vec>(state,0x190);
     if (!boom->nearPlayer(endpoint)) return;
     alignas(16) const Vec origin=*f.playerPosition+Vec{0,0,.92f};
@@ -114,14 +112,6 @@ void checkFinal(void* camera,const Frame& f) {
     std::scoped_lock guard(published.lock);
     if (current(published.frame,f)) published.frame.cameraStop=stop;
 }
-void onFinish(void* camera,std::uintptr_t arg,std::uintptr_t* contact,bool third) {
-    if (installed.load() && published.body.load() && liveState && camera && third) {
-        const auto f=published.snapshot();
-        if (activeMenu(f)) checkFinal(camera,f);
-    }
-    originalFinish(camera,arg,contact,third);
-}
-
 void finishOrbit(const Frame& f,const Pose& native,const Pose& basis,Pose& lens) {
     if (!f.cameraStop && !f.castContact) return;
     const auto boom=path(f);

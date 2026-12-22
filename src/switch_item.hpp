@@ -29,8 +29,19 @@ struct SwitchItem final : RE::BSTEventSink<RE::TESEquipEvent> {
             return next;
         }
         const auto current=resets.load();
-        if ((menuMask.load() & (resetMenus|photoMenu|dialogueMenu)) || !pc->parentCell ||
-            !pc->IsInZeroGravity() || pc->GetGravityScale()!=0.f) return next;
+        if ((menuMask.load() & resetMenus) || !pc->parentCell) return next;
+        if (menuMask.load() & (photoMenu|dialogueMenu)) {
+            errors::log.note("Radio",errors::menu);
+            return next;
+        }
+        if (!pc->IsInZeroGravity()) {
+            errors::log.note("Radio",errors::gravity);
+            return next;
+        }
+        if (pc->GetGravityScale()!=0.f) {
+            errors::log.note("Radio",errors::scale);
+            return next;
+        }
         const Ticket ticket{reinterpret_cast<std::uintptr_t>(pc),
                             reinterpret_cast<std::uintptr_t>(pc->parentCell),pc->nativeHandle,current};
         {
@@ -39,7 +50,10 @@ struct SwitchItem final : RE::BSTEventSink<RE::TESEquipEvent> {
             std::scoped_lock guard(published.lock);
             const auto& f=published.holding.load() ? published.source : published.frame;
             if (f.generation!=current || f.owner.actor!=ticket.actor || f.owner.cell!=ticket.cell ||
-                f.playerHandle!=ticket.handle || f.preview || f.settling()) return next;
+                f.playerHandle!=ticket.handle || f.preview || f.settling()) {
+                errors::log.note("Radio","No matching active flight. Let movement resume before selecting again.");
+                return next;
+            }
         }
         std::scoped_lock guard(lock);
         if (owner!=ticket) { owner=ticket; down=false; pending=false; }
@@ -47,12 +61,14 @@ struct SwitchItem final : RE::BSTEventSink<RE::TESEquipEvent> {
             down=true;
             // Two complete activations in the same paused menu cancel.
             pending=!pending.load();
+            if (!pending.load()) errors::log.note("Radio","Two selections cancelled. Select once and close the menu.");
         }
         return next;
     }
 
     void clear() {
         std::scoped_lock guard(lock);
+        if (pending.load()) errors::log.note("Radio",errors::changed);
         owner={};
         down=false;
         pending=false;
@@ -60,7 +76,9 @@ struct SwitchItem final : RE::BSTEventSink<RE::TESEquipEvent> {
     bool consume(Session session,std::uint32_t handle,unsigned generation) {
         if (!pending.load()) return false;
         std::scoped_lock guard(lock);
-        return pending.exchange(false) &&
-               owner==Ticket{session.actor,session.cell,handle,generation};
+        if (!pending.exchange(false)) return false;
+        if (owner==Ticket{session.actor,session.cell,handle,generation}) return true;
+        errors::log.note("Radio",errors::changed);
+        return false;
     }
 } switchItem;

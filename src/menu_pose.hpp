@@ -205,7 +205,10 @@ struct MenuSink : RE::BSTEventSink<RE::MenuOpenCloseEvent> {
         if (bit) {
             if (e.opening) {
                 menuMask.fetch_or(bit);
-                if (bit & resetMenus) ++resets;
+                if (bit & resetMenus) {
+                    ++resets;
+                    consoleSwitch.cancel(errors::changed);
+                }
             } else menuMask.fetch_and(~bit);
             published.menuChanged(menuMask.load());
             if (e.opening && bit==menuBit("MainMenu") && saveBridge.cancelLoad) saveBridge.cancelLoad();

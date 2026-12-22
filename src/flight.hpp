@@ -68,6 +68,7 @@ struct Settings {
     float eyeHeight{1.67016f};
     float bodyPivot{.92f};
     bool invertRoll{}, swapStrafe{}, pitchBody{true}, verticalThrusters{true};
+    float rollDriftSeconds{.18f};
 };
 
 struct Axes {
@@ -173,16 +174,68 @@ inline void firstLook(Axes& axes, const Pose& before) {
 
 enum class SideJet : std::uint8_t { none, left, right };
 
+// Angular momentum only. A relaxing stick can cross several intermediate
+// positions before centering, so let the roll slow smoothly down to the
+// current command. A stronger or opposite command always wins immediately.
+struct RollDrift {
+    float rate{}, remaining{};
+
+    float step(float command,float dt,float duration) {
+        if (!(duration>0) || !std::isfinite(duration)) {
+            *this={};
+            return command*dt;
+        }
+        if (dt<=0) return 0;
+        if (command!=0 && std::signbit(rate)!=std::signbit(command)) *this={};
+        if (std::abs(command)>=std::abs(rate)) {
+            rate=command;
+            // Small taps need fine control. Limit a tap's extra rotation
+            // to the angle driven during the tap itself.
+            remaining=command==0 ? 0.f : std::min(duration,remaining+3.f*dt);
+            return command*dt;
+        }
+        // Integrate rate * (1 - t / remaining)^2 exactly, ending at the
+        // commanded speed even when that occurs partway through a frame.
+        const float until=remaining*(1.f-std::sqrt(command/rate));
+        const float t=std::min(dt,until);
+        const float k=t/remaining;
+        const float angle=rate*t*(1.f-k+k*k/3.f);
+        if (t>=until) {
+            rate=command;
+            remaining=command==0 ? 0.f : duration;
+        } else {
+            rate*=(1.f-k)*(1.f-k);
+            remaining-=t;
+        }
+        return angle+command*(dt-t);
+    }
+};
+
 struct Flight {
     Session owner{};
     Pose view{};
     SideJet sideJet{};
     Vec localStrafe{};
     FlightMode mode{};
+    RollDrift drift{};
+    bool tiltedLock{};
     void reset() { *this = {}; }
+    void stopDrift() { drift={}; }
+
+    // Normal strafing also serves as angle lock. Only a tilted local
+    // horizon keeps the weapon rotation after switching back. Recover
+    // that horizon from an existing save without changing its format.
+    void recoverLock() {
+        const auto up=turnView(view,0,-mode.normalPitch,0).up;
+        const auto delta=up-Vec{0,0,1};
+        tiltedLock=mode.normalMode && delta.dot(delta)>1.e-8f;
+    }
+    bool rotatesWeapons() const { return !mode.normalMode || tiltedLock; }
 
     void switchMode() {
+        stopDrift();
         mode={!mode.normalMode,0.f};
+        recoverLock();
     }
 
     // The current screen up becomes the local vertical. Restore that
@@ -207,6 +260,8 @@ struct Flight {
             return false;
         }
         if (owner != current) {
+            stopDrift();
+            tiltedLock=false;
             view = {scene.right,scene.forward,scene.up};
             owner = current;
             // A fresh flight starts upright with normal strafing. Count any
@@ -217,8 +272,9 @@ struct Flight {
             mode={true,std::clamp(pitch,FlightMode::minPitch,FlightMode::maxPitch)};
         }
         const float dt=std::clamp(seconds,0.f,.1f);
-        float roll=0;
+        float roll=0, drivenRoll=0;
         const bool strafe = mode.normalMode || (modifier != settings.swapStrafe);
+        if (strafe || level) stopDrift();
         if (!mode.normalMode && strafe && modifier && settings.verticalThrusters) {
             axes.move.z = std::clamp(axes.move.z + axes.move.y, -1.f, 1.f);
             axes.move.y = 0;
@@ -226,14 +282,18 @@ struct Flight {
             const float input = std::clamp(axes.move.x, -1.f, 1.f);
             const float magnitude = std::max(0.f, std::abs(input) - settings.deadzone) / (1.f - settings.deadzone);
             const float rate = std::copysign(magnitude, input) * settings.speed * (settings.invertRoll ? -1.f : 1.f);
-            if (!level) roll=rate*dt;
+            if (!level) {
+                drivenRoll=rate*dt;
+                roll=drift.step(rate,dt,settings.rollDriftSeconds);
+            }
             axes.move.x = 0;
         }
         // The pack graph uses player-local axes. Capture the command after
         // modifiers, before thrust() maps a sideways input into world space.
         // Keep the original stick magnitude and the graph's strict threshold.
         localStrafe=strafe && std::abs(axes.move.x)>.4f ? axes.move : Vec{};
-        const float side=strafe ? localStrafe.x : roll;
+        // Coasting rotates the view without another burst from the pack.
+        const float side=strafe ? localStrafe.x : drivenRoll;
         sideJet=side<0 ? SideJet::right : side>0 ? SideJet::left : SideJet::none;
         const float radians=dt*lookSpeed;
         const auto before=view;

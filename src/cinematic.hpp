@@ -8,7 +8,20 @@
 #include <string_view>
 
 namespace rzg {
-// Only General/bEnabled decides camera ownership. All preset values,
+// Check the current session only. An inactive mod may leave settings on disk.
+template<class ModuleLookup, class PluginLookup>
+bool externalDialogueOwner(bool forced, ModuleLookup&& loadedModule, PluginLookup&& loadedPlugin) {
+    return forced ||
+           loadedModule(L"ToggleDialogueCamera.dll") ||
+           loadedModule(L"ToggleDialogueCameraSF.dll") ||
+           loadedModule(L"ToggleDialogueCam.dll") ||
+           loadedModule(L"SF_ToggleDialogueCamera.dll") ||
+           loadedPlugin("ToggleDialogueCamera") ||
+           loadedPlugin("Toggle Dialogue Camera") ||
+           loadedPlugin("ToggleDialogueCameraSF");
+}
+
+// Only General/bEnabled decides CCC ownership. All preset values,
 // including the NPC Listen range, belong exclusively to CCC.
 struct CinematicSettings {
     using Clock=std::chrono::steady_clock;

@@ -45,8 +45,32 @@ bool hasOutlet(Node* body,SideJet jet) {
 // that a banked side command cannot be mistaken for top or bottom thrust.
 using Sample=void (*)(void*);
 Sample sampleX{},sampleY{},sampleZ{};
-void sampleMotion(void* channel,Sample native,float Vec::* axis) {
-    native(channel);
+Sample nativeX{},nativeY{},nativeZ{};
+template<float Vec::* axis>
+void sampleMotion(void* channel,Sample previous,Sample native) {
+    // Each axis can have a different predecessor. A plugin that looks up
+    // the live slot again reaches the original game reader on reentry.
+    // A separate actor or a different axis can still update recursively.
+    if (!previous) return;
+    struct Visit { Visit* parent; void* object; bool forwarded{}; };
+    static thread_local Visit* currentReader{};
+    for (auto* prior=currentReader;prior;prior=prior->parent) {
+        if (prior->object!=channel) continue;
+        if (!prior->forwarded && native && native!=previous) {
+            prior->forwarded=true;
+            native(channel);
+        }
+        return;
+    }
+    Visit visit{currentReader,channel};
+    struct Reset {
+        Visit*& top;
+        Visit* saved;
+        ~Reset() { top=saved; }
+    } reset{currentReader,currentReader};
+    currentReader=&visit;
+    previous(channel);
+    if (!channel) return;
     if (!installed.load() || !published.body.load(std::memory_order_relaxed) || menuMask.load()) return;
     if (axis!=&Vec::x && !published.strafing.load(std::memory_order_relaxed)) return;
     const auto actor=loadAt<std::uintptr_t>(channel,0x18);
@@ -67,9 +91,9 @@ void sampleMotion(void* channel,Sample native,float Vec::* axis) {
     }
     if (value!=raw) std::memcpy(static_cast<std::byte*>(channel)+0x0C,&value,sizeof value);
 }
-void onSampleX(void* channel) { sampleMotion(channel,sampleX,&Vec::x); }
-void onSampleY(void* channel) { sampleMotion(channel,sampleY,&Vec::y); }
-void onSampleZ(void* channel) { sampleMotion(channel,sampleZ,&Vec::z); }
+void onSampleX(void* channel) { sampleMotion<&Vec::x>(channel,sampleX,nativeX); }
+void onSampleY(void* channel) { sampleMotion<&Vec::y>(channel,sampleY,nativeY); }
+void onSampleZ(void* channel) { sampleMotion<&Vec::z>(channel,sampleZ,nativeZ); }
 
 // Same pivot, head clearance and optional EVA transform as the pack.
 // An idle, level player still needs the current unrotated pose to replace

@@ -11,17 +11,6 @@ static_assert(sizeof(PaletteInputs) == 0x10 && offsetof(PaletteInputs, worlds) =
 using PaletteFn = std::uint32_t (*)(const void*, void*);
 PaletteFn submitPalette;
 
-// Resolve the owner from this live submission. Never follow a root pointer
-// saved on an earlier frame. The engine also reads this skin's root and world.
-const RE::NiAVObject* paletteOwner(const void* table, const void* packet) {
-    if (!table || !packet) return nullptr;
-    const auto* geometry = loadAt<const void*>(packet, 0x18);
-    if (!geometry) return nullptr;
-    const auto* skin = loadAt<const std::byte*>(geometry, 0x1B0);
-    if (!skin || skin + 0x20 != table) return nullptr;
-    return loadAt<const RE::NiAVObject*>(skin, 0x38);
-}
-
 // 2BDCB1B..2BDCBA2 builds a translation from the axis-aligned midpoint of
 // the non-null bone positions. Rotating the old midpoint alone is wrong
 // when the extreme bones along an axis change as the player rolls.
@@ -88,7 +77,8 @@ struct PaletteBuffer {
     }
 };
 
-__declspec(noinline) std::uint32_t submitBody(const void* table, void* packet, const RE::NiAVObject& root) {
+__declspec(noinline) std::uint32_t submitBody(const void* table, void* packet,
+                                            const RE::NiAVObject& root, const RE::NiAVObject& owner) {
     const Frame f = published.snapshot();
     if (f.activeRoot()!=&root || expired(f)) return submitPalette(table, packet);
     const auto motion=bodyMotion(root,f);
@@ -107,18 +97,21 @@ __declspec(noinline) std::uint32_t submitBody(const void* table, void* packet, c
         ~Guard() { flag = false; }
     } guard{scratch.busy};
     scratch.busy = true;
-    if (f.third) {
-        const auto* owner=paletteOwner(table,packet);
-        if (owner) centers.apply(packet,*owner);
-    }
+    if (f.third) centers.apply(packet,owner);
     return submitPalette(&privateTable, packet);
 }
 
 std::uint32_t onPalette(const void* table, void* packet) {
     const auto* expected = published.visual.load(std::memory_order_relaxed);
-    if (!expected) return submitPalette(table, packet);
-    const auto* owner = paletteOwner(table, packet);
-    const auto* body=owner==expected ? owner : attachmentSkinBody(owner,expected);
+    if (!expected || !table || !packet) return submitPalette(table,packet);
+    // Resolve both roots from this live submission, never from saved
+    // pointers. The skin owner also supplies the native instance center.
+    const auto* geometry=loadAt<const RE::NiAVObject*>(packet,0x18);
+    if (!geometry) return submitPalette(table,packet);
+    const auto* skin=loadAt<const std::byte*>(geometry,0x1B0);
+    if (!skin || skin+0x20!=table) return submitPalette(table,packet);
+    const auto* owner=loadAt<const RE::NiAVObject*>(skin,0x38);
+    const auto* body=playerSkinBody(geometry,owner,expected);
     if (!body) return submitPalette(table,packet);
-    return submitBody(table,packet,*body);
+    return submitBody(table,packet,*body,*owner);
 }

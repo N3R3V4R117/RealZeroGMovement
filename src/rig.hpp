@@ -3,6 +3,23 @@
 #include "flight.hpp"
 
 namespace rzg {
+// Apply the shortest rotation between two unit directions to all three
+// axes. Keep the origin, scale and relative alignment of adjacent rays.
+inline void turnAxes(Pose& pose,Vec axis,Vec corrected) {
+    // A close contact can be beside or behind the shifted origin.
+    // Taking the sum first preserves precision near a half turn.
+    const float c=std::clamp(axis.dot(corrected),-1.f,1.f);
+    const auto k=axis.cross(c<0 ? axis+corrected : corrected);
+    const auto helper=std::abs(axis.z)<.8f ? Vec{0,0,1} : Vec{0,1,0};
+    const auto normal=(k.dot(k)>1.e-12f ? k : axis.cross(helper)).unit();
+    const auto rotate=[&](Vec v) {
+        return v*c+k.cross(v)+normal*(normal.dot(v)*(1.f-c));
+    };
+    pose.right=rotate(pose.right);
+    pose.forward=rotate(pose.forward);
+    pose.up=rotate(pose.up);
+}
+
 // Two native poses observed on the same frame define the space conversion.
 // In EVA, source may be the scene camera and destination its staged copy.
 inline Vec mapPoint(const Pose& source,const Pose& destination,Vec point) {

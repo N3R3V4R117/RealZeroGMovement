@@ -29,6 +29,22 @@ static_assert(sizeof(Record)==0x40 && offsetof(Record,source)==0x10 &&
               offsetof(Record,effect)==0x18 && offsetof(Record,intensity)==0x34 &&
               offsetof(Record,contact)==0x38 && offsetof(Record,player)==0x39);
 
+// Called only for a native sight record on the active player rig. Magshear
+// has 25 children of ProjectileNode. Native enumeration
+// (129A820) keeps the individual child, so transform that child's world.
+// A custom sight may use its own socket names under a weapon mount.
+inline bool sightSource(const RE::NiAVObject* node,const RE::NiAVObject* root) {
+    for (unsigned depth=0; node && node!=root && depth<48; ++depth,node=node->parent) {
+        const std::string_view name=node->name;
+        const auto is=[name](std::string_view key) {
+            return name.size()==key.size() && _strnicmp(name.data(),key.data(),key.size())==0;
+        };
+        if (is("LaserNode") || is("ProjectileNode")) return true;
+        if (depth && (is("WEAPON") || is("WeaponLeft") || is("WeaponNode"))) return true;
+    }
+    return false;
+}
+
 // The first-person rig may be local to the origin while the animated
 // eye and socket already include the scene translation. Rotate the
 // socket around an eye in the same space, using only this frame.
@@ -71,16 +87,13 @@ bool onLaser(void* record) {
     // The native constructor tests the owning actor against PlayerCharacter
     // at 102C19C and saves the result at FBD6E4. Require both that flag and
     // live ancestry to the exact player rig for the active perspective.
-    if (work.player!=1 || !work.beam || !work.source) return updateLaser(record);
+    // FBDD88 accepts either a drawn beam or a standalone hit marker.
+    if (work.player!=1 || (!work.beam && !work.marker) || !work.source) return updateLaser(record);
     const auto* node=static_cast<const RE::NiAVObject*>(work.source);
     const auto* root=attachment::bodyAbove(node,expected);
-    if (!root || root==node || !node->parent) return updateLaser(record);
-    // Single emitters use the kept socket. Arrays may use an immediate
-    // child supplied by the native enumeration at 129A820.
-    if (std::string_view(node->name)!="LaserNode" &&
-        std::string_view(node->parent->name)!="LaserNode") return updateLaser(record);
+    if (!root || !laser::sightSource(node,root)) return updateLaser(record);
     const auto f=published.snapshot();
-    if (expired(f) || (f.third ? f.body : f.arms)!=root) return updateLaser(record);
+    if (!f.rotateWeapons || expired(f) || (f.third ? f.body : f.arms)!=root) return updateLaser(record);
     laser::Sample sample{};
     sample.world=node->world;
     const auto motion=laser::socketMotion(*root,f,readPose(sample.world));

@@ -10,8 +10,11 @@ UpdateFn submitBounds{};
 void* onBounds(RE::NiAVObject* shape,RE::NiUpdateData* data) {
     static thread_local bool inside{};
     const auto* expected=published.body.load(std::memory_order_relaxed);
-    if (!expected || inside || !shape || shape==expected || published.matches(shape) ||
-        shape->collisionObject.get()) return submitBounds(shape,data);
+    // Geometry API v1. All paths call submitBounds exactly once. No
+    // temporary write is permitted before positive player ownership.
+    if (!expected || inside || !shape || !installed.load(std::memory_order_relaxed) ||
+        shape==expected || published.matches(shape) || shape->collisionObject.get())
+        return submitBounds(shape,data);
 
     const auto* skin=loadAt<const std::byte*>(shape,0x1B0);
     const RE::NiAVObject* body{};
@@ -19,10 +22,8 @@ void* onBounds(RE::NiAVObject* shape,RE::NiUpdateData* data) {
         // The native skinned path computes the sphere in the skin owner's
         // coordinates before lifting it through shape.world at 2BD88D1.
         const auto* owner=loadAt<const RE::NiAVObject*>(skin,0x38);
-        if (!owner || owner==shape) return submitBounds(shape,data);
-        body=owner==expected ? owner : attachment::bodyAbove(owner,expected);
-        if (!body || (owner!=body && (attachment::inheritsSocket(owner,body) ||
-                                     !attachment::linked(owner,body)))) return submitBounds(shape,data);
+        body=playerSkinBody(shape,owner,expected);
+        if (!body) return submitBounds(shape,data);
     } else {
         // Match the same rigid descendants as the display submission.
         body=attachment::bodyAbove(shape->parent,expected);

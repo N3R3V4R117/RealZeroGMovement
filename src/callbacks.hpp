@@ -3,6 +3,7 @@
 #include "rig.hpp"
 #include "orbit.hpp"
 #include "gravity_return.hpp"
+#include "errors.hpp"
 
 namespace {
 using namespace rzg;
@@ -10,6 +11,7 @@ using Clock = std::chrono::steady_clock;
 using InputFn = void (*)(void*, const RE::InputEvent*);
 using UpdateFn = void* (*)(RE::NiAVObject*, RE::NiUpdateData*);
 InputFn processInput;
+InputFn baseInput;
 UpdateFn updateWorld;
 Options options;
 const float* realTimeDelta{};
@@ -71,6 +73,7 @@ struct Frame {
     Pose scene{}, view{};
     Clock::time_point time{};
     bool third{};
+    bool rotateWeapons{};
     std::optional<Pose> renderBasis{};
     std::optional<Pose> firstCamera{}, rawArms{};
     std::optional<EyePair> previousEye{};
@@ -86,7 +89,9 @@ struct Frame {
     SideJet sideJet{};
     Vec localStrafe{};
     Session owner{};
-    unsigned generation{};
+    // Preview frames are sampled outside Pilot::tick. Tag them too so a
+    // load invalidates every published root before the next input sample.
+    unsigned generation{resets.load(std::memory_order_relaxed)};
     // The dialogue lens is independent of the player body. Speakers
     // keep their native head targets even in a close-up or reverse shot.
     Vec headOffset{0,0,1.6323f};
@@ -249,12 +254,12 @@ template<class T> Vec xyz(const T& p) { return {p.x, p.y, p.z}; }
 template<class T> void setXYZ(T& p, Vec v) { p.x = v.x; p.y = v.y; p.z = v.z; }
 
 bool expired(const Frame& f) {
+    if (f.generation!=resets.load()) return true;
     if (f.preview && (menuMask.load() & ~menuBit("LoadingMenu"))) return true;
-    if (f.settling() && (Clock::now()>=f.uprightAt || menuMask.load() ||
-                         f.generation!=resets.load())) return true;
+    if (f.settling() && (Clock::now()>=f.uprightAt || menuMask.load())) return true;
     if (f.held) {
         const auto mask=menuMask.load();
-        if ((mask & resetMenus) || f.generation!=resets.load()) return true;
+        if (mask & resetMenus) return true;
         // Input and the game clock can both stop for the whole pause.
         if (mask & poseMenus) return false;
     }
@@ -371,6 +376,7 @@ template<class T> T loadAt(const void* address, std::size_t offset) {
 #include "palette.hpp"
 #include "bounds.hpp"
 #include "trail.hpp"
+#include "flash.hpp"
 #include "obstruction.hpp"
 
 // Read the animated head only under the player's 3D read lock. Numeric
@@ -399,23 +405,22 @@ HeadProbe headProbe(RE::NiAVObject* body,float yaw) {
 // This slot composes world from local and parent, updates previousWorld and returns
 // before child traversal. Apply the visual rotation to the freshly composed result.
 // This also works inside the spacewalk camera's temporary scene-to-render transform.
-__declspec(noinline) void* updateRoot(RE::NiAVObject* node, RE::NiUpdateData* data) {
-    auto* result = updateWorld(node, data);
+__declspec(noinline) void applyPlayerRoot(RE::NiAVObject* node) {
     // A speaker cut can precede both the UI event and the next input.
     // Keep this parent native so the lens never inherits a second roll.
     if (node==published.camera.load(std::memory_order_relaxed) &&
         (conversation::earlyShot(node) || (conversation::cinematic.load(std::memory_order_relaxed) &&
-                                         (menuMask.load() & dialogueMenu)))) return result;
+                                         (menuMask.load() & dialogueMenu)))) return;
     const auto native=readPose(node->world);
     const auto f = published.cameraSample(node,native);
     if (expired(f) || !native.valid() || node->collisionObject.get() || (node->flags & (1ull<<45)))
-        return result;
+        return;
     if (node==f.arms) {
         // Only record native arm data. Editing this root also moves the
         // animated eye which supplies the next camera, creating feedback.
-        return result;
+        return;
     }
-    if (node!=f.camera || node->parent) return result;
+    if (node!=f.camera || node->parent) return;
     const auto& basis=f.renderBasis ? *f.renderBasis : native;
     auto p=(f.third || f.settling()) ? rebase(basis,f.scene,f.lensView()) : f.view;
     // The native first-person pass already positions the animated lens.
@@ -434,14 +439,55 @@ __declspec(noinline) void* updateRoot(RE::NiAVObject* node, RE::NiUpdateData* da
     if (p.valid()) {
         writePose(node->world,p);
     }
+}
+
+void afterWorld(RE::NiAVObject* node) {
+    if (node && installed.load(std::memory_order_relaxed)) {
+        if (published.matches(node)) applyPlayerRoot(node);
+        else if (const auto* body=published.body.load(std::memory_order_relaxed);
+                 body && node!=body && node->parent) jets::outletWorld(node,body);
+    }
+}
+
+// Geometry API v1. The native-only path is also used by the separate
+// BSFadeNode table. No foreign handler sees an unrelated class.
+void* onWorld(RE::NiAVObject* node, RE::NiUpdateData* data) {
+    auto* result=updateWorld(node,data);
+    afterWorld(node);
     return result;
 }
 
-void* onWorld(RE::NiAVObject* node, RE::NiUpdateData* data) {
-    if (node && published.matches(node)) return updateRoot(node,data);
-    auto* result=updateWorld(node,data);
-    const auto* body=published.body.load(std::memory_order_relaxed);
-    if (body && node && node!=body && node->parent) jets::outletWorld(node,body);
+// This distinct callback is never advertised as a native V1 route.
+// A previous NiNode plugin gets the actual game arguments first. Keep
+// its result, including any edits to unrelated objects. A mod can use
+// virtual dispatch again to reach the original implementation. Resolve
+// that cycle per node so a real child update still gets both handlers.
+UpdateFn precedingWorld{};
+void* onSharedWorld(RE::NiAVObject* node, RE::NiUpdateData* data) {
+    struct Visit {
+        Visit* parent;
+        RE::NiAVObject* object;
+        bool forwarding{};
+        void* result{};
+    };
+    static thread_local Visit* active{};
+    for (auto* prior=active;prior;prior=prior->parent) {
+        if (prior->object!=node) continue;
+        if (!prior->forwarding) {
+            prior->forwarding=true;
+            prior->result=updateWorld(node,data);
+        }
+        return prior->result;
+    }
+    Visit visit{active,node};
+    struct Reset {
+        Visit*& top;
+        Visit* previous;
+        ~Reset() { top=previous; }
+    } reset{active,active};
+    active=&visit;
+    auto* result=precedingWorld(node,data);
+    afterWorld(node);
     return result;
 }
 
@@ -511,6 +557,7 @@ std::optional<Frame> makePreview(RE::PlayerCharacter* player,const Pose& view) {
     return frame;
 }
 
+#include "console_switch.hpp"
 #include "menu_pose.hpp"
 #include "switch_item.hpp"
 #include "reach.hpp"
@@ -526,6 +573,7 @@ struct Pilot {
     Clock::time_point restoredUntil{};
 
     void suspend(bool reset) {
+        flight.stopDrift();
         if (publishedFrame || (reset && (flight.owner.actor || published.holding.load()))) published.clearGameplay(reset);
         orbitState.reset();
         leveling.reset();
@@ -606,6 +654,15 @@ struct Pilot {
         const bool key=held(options.toggleKey);
         const bool request=key && !toggleDown;
         toggleDown=key;
+        const auto paused=[&](bool reset,const char* why) {
+            if (request && focused() && !(menuMask.load() & menuBit("Console")))
+                errors::log.note("Hotkey",why);
+            if (consoleSwitch.pending.load()) {
+                if (reset) consoleSwitch.cancel(why);
+                else consoleSwitch.poll(why);
+            }
+            suspend(reset);
+        };
         const auto generationNow = resets.load();
         if (generation != generationNow) {
             suspend(true);
@@ -627,20 +684,21 @@ struct Pilot {
         }
         if (specialCamera || menuMask.load() || blocked ||
             (saveBridge.awaitingName && saveBridge.awaitingName())) {
-            suspend(false);
+            paused(false,specialCamera || menuMask.load() ? errors::menu : "Movement controls are locked or loading.");
             if (saveBridge.prepare) saveBridge.prepare();
             return;
         }
         const bool returning=published.holding.load();
         if (returning && (!camera || !camera->currentState || !camera->cameraRoot ||
-            camera->QCameraEquals(RE::CameraState::kTween))) return suspend(false);
+            camera->QCameraEquals(RE::CameraState::kTween))) return paused(false,errors::wait);
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player || !player->IsPlayerRef() || !player->parentCell || !camera || !camera->currentState ||
-            !camera->cameraRoot) return suspend(true);
-        const bool weightless=player->IsInZeroGravity() && player->GetGravityScale()==0.f;
+            !camera->cameraRoot) return paused(true,"Player or camera unavailable.");
+        const bool zero=player->IsInZeroGravity();
+        const bool weightless=zero && player->GetGravityScale()==0.f;
         if (!targetsPlayer(camera,player)) {
             published.clearPreview();
-            return suspend(!weightless);
+            return paused(!weightless,"The active camera is following another target.");
         }
         if (!weightless) {
             if (flight.owner.actor || switchItem.pending.load()) switchItem.clear();
@@ -657,26 +715,30 @@ struct Pilot {
                     normalSince=Clock::time_point::max();
                 }
             }
-            if (!publishedFrame || returning) return suspend(true);
+            if (!publishedFrame || returning) return paused(true,zero ? errors::scale : errors::gravity);
+            if (request && focused()) errors::log.note("Hotkey",zero ? errors::scale : errors::gravity);
+            consoleSwitch.cancel(zero ? errors::scale : errors::gravity);
         } else normalSince.reset();
         const bool first = eyeCamera(camera);
         if (!first && !camera->IsInThirdPerson())
-            return suspend(!weightless || (!camera->QCameraEquals(RE::CameraState::kPCTransition) &&
-                           !camera->QCameraEquals(RE::CameraState::kTween)));
+            return paused(!weightless || (!camera->QCameraEquals(RE::CameraState::kPCTransition) &&
+                          !camera->QCameraEquals(RE::CameraState::kTween)),
+                          "Switch to normal first- or third-person view.");
         auto* process = player->currentProcess;
         auto* middle = process ? process->middleHigh : nullptr;
         auto* controller = middle ? middle->charController.get() : nullptr;
         // A menu may briefly leave the player without a live controller.
         // Wait for it before handing control back to flight.
-        if (!controller && returning) return suspend(false);
+        if (!controller && returning) return paused(false,errors::wait);
         if (!controller || static_cast<RE::TESObjectREFR*>(player)->IsDead(false) ||
-            player->IsInWater() || player->IsParalyzed()) return suspend(true);
-        if (!focused()) return suspend(!weightless);
+            player->IsInWater() || player->IsParalyzed())
+            return paused(true,"Player physics unavailable, dead, in water or paralyzed.");
+        if (!focused()) return paused(!weightless,"The game window is not in focus.");
         const auto now=Clock::now();
         const Session owner{reinterpret_cast<uintptr_t>(player), reinterpret_cast<uintptr_t>(player->parentCell),
                             reinterpret_cast<uintptr_t>(controller)};
         auto* viewRoot=camera->cameraRoot.get();
-        if (viewRoot->parent) return suspend(!weightless);
+        if (viewRoot->parent) return paused(!weightless,"An attached camera is controlling the view.");
         const bool sights=first && camera->QCameraEquals(RE::CameraState::kIronSights);
         if (!weightless) {
             if (!returnUpright(player,viewRoot,first,sights,owner,now)) suspend(true);
@@ -694,6 +756,7 @@ struct Pilot {
                 // Gravity briefly returned. Hold the visible angle and
                 // resume normal controls even if the turn was interrupted.
                 flight.mode={true,0.f};
+                flight.recoverLock();
                 if (prior.orbitView) orbitState.offset=rebase({},flight.view,*prior.orbitView);
             }
             leveling.reset();
@@ -755,32 +818,53 @@ struct Pilot {
             if (const auto restored=saveBridge.resume(player,owner,idle,flight.mode)) {
                 flight.owner=owner;
                 flight.view=*restored;
+                flight.recoverLock();
                 restoredUntil=now+std::chrono::milliseconds(500);
                 resumed=true;
             }
         }
-        if (entered || resumed || returning) orbitState.reset();
+        if (entered || resumed || returning) { orbitState.reset(); flight.stopDrift(); }
         // Favorites can equip and release the item while controls are blocked.
         // Retain it across menu-only ticks, but never across a new flight or load.
         if (entered || resumed) switchItem.clear();
         const bool ready=publishedFrame && !entered && !returning && !resumed &&
                          !pov && !orbitState.offset && !menuMask.load();
         const bool selected=ready && switchItem.consume(owner,player->nativeHandle,generation);
-        const bool switching=ready && (request || selected);
+        if (!ready && (request || consoleSwitch.pending.load())) {
+            const auto* why=pov || orbitState.offset ? errors::orbit : errors::wait;
+            if (request) errors::log.note("Hotkey",why);
+            if (consoleSwitch.pending.load()) consoleSwitch.poll(why);
+        }
+        const bool forced=ready && consoleSwitch.consume(owner,player->nativeHandle,generation);
+        const bool switching=ready && (request || selected || forced);
+        const auto previousMode=flight.mode;
+        const bool previousLock=flight.tiltedLock;
         if (switching) flight.switchMode();
+        const auto rejected=[&](bool reset) {
+            if (switching && !reset) {
+                flight.mode=previousMode;
+                flight.tiltedLock=previousLock;
+            }
+            if (forced) consoleSwitch.result=errors::frame;
+            if (forced || selected || request || !scene.valid() || !axes.valid())
+                errors::log.note(forced ? "RZGToggle" : selected ? "Radio" : request ? "Hotkey" : "Movement",
+                                 errors::frame);
+            consoleSwitch.cancel(errors::frame);
+            suspend(reset);
+        };
         // Translation uses the new controls immediately. Keep the exact pose for this draw.
         const bool keepView=resumed || switching;
         const float seconds=keepView ? 0.f : dt;
         orbitState.step(orbiting && !keepView,axes,seconds,speed);
         if ((pov || keepView) && axes.valid()) axes.lookRight=axes.lookUp=0.f;
         if (!flight.step(owner, axes, seconds, modifier, level && !keepView, settings,scene,speed,first,yaw))
-            return suspend(true);
+            return rejected(true);
         // The native third-person orbit integrates the very same look
         // rates. Do not feed it any second orbit or tracker correction.
         if (pov) axes.lookRight=axes.lookUp=0.f;
         auto built=playerFrame(player,viewRoot,first,scene,flight.view,now,flight.sideJet);
-        if (!built || resets.load()!=generation) return suspend(true);
-        if (menuMask.load()) return suspend(false);
+        if (!built || resets.load()!=generation) return rejected(true);
+        if (menuMask.load()) return rejected(false);
         auto& frame=*built;
         frame.owner=owner;
         frame.generation=generation;
@@ -788,6 +872,7 @@ struct Pilot {
         frame.initialBasis=resumed || returning;
         frame.sights=sights;
         frame.orbitView=orbitState.lens(flight.view);
+        frame.rotateWeapons=flight.rotatesWeapons();
         if (entered && !resumed) published.publish({});
         published.publish(frame);
         if (resumed && saveBridge.viewApplied)
@@ -795,13 +880,24 @@ struct Pilot {
         if (saveBridge.capture) saveBridge.capture(player,flight.view,!first,flight.mode);
         publishedFrame = true;
         std::memcpy(manager + 0x58, &axes, sizeof axes);
+        if (forced) consoleSwitch.result=flight.mode.normalMode ? "Angle locked. Strafe active." :
+                                                                  "Free rotation active.";
     }
 } pilot;
 
 void onInput(void* manager, const RE::InputEvent* events) {
-    processInput(manager, events);
-    if (!installed.load()) return;
-    pilot.tick(static_cast<std::byte*>(manager), events);
+    // An earlier input mod can dispatch through the current slot again.
+    // Break that cycle at the verified vanilla handler. Only the outer
+    // dispatch consumes a hotkey, remaps axes or publishes a flight frame.
+    static thread_local unsigned depth{};
+    if (depth>=2) return; // The vanilla entry itself may be redirected.
+    struct Guard { unsigned& count; ~Guard() { --count; } } guard{depth};
+    if (++depth==2) {
+        if (baseInput && baseInput!=processInput) baseInput(manager,events);
+        return;
+    }
+    processInput(manager,events);
+    if (installed.load()) pilot.tick(static_cast<std::byte*>(manager),events);
 }
 
 }
@@ -822,6 +918,17 @@ bool currentFlight(const Frame& f,const void* state,const RE::PlayerCharacter* a
 #include "depth.hpp"
 }
 
+// Called immediately after the solver has stored the smoothed position.
+// The bridge replays the state comparison and leaves the subsequent
+// camera/actor contact dispatch entirely to the game and other plugins.
+extern "C" void RZGFinalSweep(void* state) noexcept {
+    if (!installed.load() || !published.body.load() || !obstruction::liveState ||
+        !state || loadAt<std::uint32_t>(state,0x50)==6) return;
+    const auto f=published.snapshot();
+    if (!obstruction::activeMenu(f)) return;
+    if (auto* camera=loadAt<void*>(state,0x48)) obstruction::checkFinal(camera,state,f);
+}
+
 extern "C" bool RZGUseFullDistance(const void* state,const RE::PlayerCharacter* actor) noexcept {
     return installed.load() && published.body.load() && currentFlight(published.snapshot(),state,actor);
 }
@@ -839,3 +946,4 @@ extern "C" float RZGRequestHeight(RE::TESObjectREFR* actor,void* state) noexcept
 }
 
 #include "throw_view.hpp"
+#include "shot_view.hpp"

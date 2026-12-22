@@ -7,7 +7,7 @@ namespace {
 using ThrowPitchFn=float (*)(RE::PlayerCharacter*);
 ThrowPitchFn nativeThrowPitch{};
 
-bool activeThrowView(RE::PlayerCharacter* actor,const Frame& f) {
+bool activeAimView(RE::PlayerCharacter* actor,const Frame& f) {
     if (!f.camera || !f.playerHandle || f.playerHandle==UINT32_MAX ||
         f.generation!=resets.load() || f.held || f.preview || f.settling() || f.dialogueRoot ||
         f.orbitView || expired(f) || !f.view.valid() ||
@@ -33,7 +33,7 @@ extern "C" float RZGThrowView(RE::PlayerCharacter* actor,void* request) noexcept
         loadAt<RE::TESObjectREFR*>(request,0x38)!=static_cast<RE::TESObjectREFR*>(actor))
         return original;
     const auto f=published.snapshot();
-    if (!activeThrowView(actor,f)) return original;
+    if (!activeAimView(actor,f)) return original;
     const float yaw=loadAt<float>(request,0x2C);
     if (!std::isfinite(yaw)) return original;
     const auto v=f.view.forward;
